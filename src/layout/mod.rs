@@ -4679,6 +4679,13 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn toggle_overview(&mut self) {
+        // If the overview is closing while a search is still active (e.g. via Alt+Tab toggle, or
+        // any path other than Escape/Enter), clear the search state so the next search-overview
+        // opens fresh instead of hitting the "already searching" early-return.
+        if self.overview_open && self.overview_search.is_some() {
+            self.clear_overview_search(false);
+        }
+
         self.overview_open = !self.overview_open;
 
         let from = self.overview_progress.take().map_or(0., |p| p.value());
@@ -4743,9 +4750,16 @@ impl<W: LayoutElement> Layout<W> {
 
     /// Opens the overview (if needed) and starts the search filter.
     pub fn start_overview_search(&mut self) {
-        if self.overview_search.is_some() {
+        // Already actively searching with the overview open: nothing to do.
+        if self.overview_search.is_some() && self.overview_open {
             return;
         }
+
+        // Clear any stale search state (e.g. the overview was closed by a path that didn't end the
+        // search). Without this, a leftover `overview_search` would make this method no-op and the
+        // overview would never open — the "fails on the first try" bug.
+        self.clear_overview_search(false);
+
         self.overview_search_prev_focus = self.focus().map(|w| w.id().clone());
         self.overview_search = Some(String::new());
         if !self.overview_open {
@@ -4786,6 +4800,24 @@ impl<W: LayoutElement> Layout<W> {
     /// On `confirm`, keeps the focus on the current best match. Otherwise restores the focus that
     /// was active when the search started. Either way the overview is closed.
     pub fn end_overview_search(&mut self, confirm: bool) {
+        if self.overview_search.is_none() {
+            return;
+        }
+
+        // On cancel (Escape), restore the focus we had before searching ("back to where you
+        // were"). On confirm (Enter), keep the focus on the current best match.
+        self.clear_overview_search(!confirm);
+
+        if self.overview_open {
+            self.toggle_overview();
+        }
+    }
+
+    /// Clears the search state: filter flags, zoom, and the stored query. When `restore_focus` is
+    /// set, also returns focus to the window that was focused before the search started.
+    ///
+    /// Does not open or close the overview itself.
+    fn clear_overview_search(&mut self, restore_focus: bool) {
         if self.overview_search.take().is_none() {
             return;
         }
@@ -4803,16 +4835,12 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         let prev_focus = self.overview_search_prev_focus.take();
-        if !confirm {
+        if restore_focus {
             if let Some(id) = prev_focus {
                 if self.has_window(&id) {
                     self.activate_window_without_raising(&id);
                 }
             }
-        }
-
-        if self.overview_open {
-            self.toggle_overview();
         }
     }
 
