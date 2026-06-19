@@ -135,6 +135,20 @@ pub trait LayoutElement {
     /// Unique ID of this element.
     fn id(&self) -> &Self::Id;
 
+    /// The application ID of this element, if any.
+    ///
+    /// Used by the overview search filter.
+    fn app_id(&self) -> Option<String> {
+        None
+    }
+
+    /// The title of this element, if any.
+    ///
+    /// Used by the overview search filter.
+    fn title(&self) -> Option<String> {
+        None
+    }
+
     /// Updates the config for the element.
     fn update_config(&mut self, blur_config: niri_config::Blur) {
         let _ = blur_config;
@@ -364,6 +378,15 @@ pub struct Layout<W: LayoutElement> {
     overview_open: bool,
     /// The overview zoom progress.
     overview_progress: Option<OverviewProgress>,
+    /// Active overview search query.
+    ///
+    /// `Some` while the overview search filter is active (the overview is open and typing filters
+    /// the visible windows). `None` otherwise.
+    overview_search: Option<String>,
+    /// Window that was focused when the overview search started.
+    ///
+    /// Restored when the search is cancelled with Escape.
+    overview_search_prev_focus: Option<W::Id>,
     /// Configurable properties of the layout.
     options: Rc<Options>,
 }
@@ -687,6 +710,64 @@ impl OverviewProgress {
     }
 }
 
+/// Builds the string an overview-search query is matched against for a window.
+fn window_haystack<W: LayoutElement>(win: &W) -> String {
+    let app_id = win.app_id().unwrap_or_default();
+    let title = win.title().unwrap_or_default();
+    format!("{app_id} {title}")
+}
+
+/// Fuzzy subsequence match, case-insensitive.
+///
+/// Returns `None` if `needle`'s characters are not a subsequence of `haystack`, otherwise a score
+/// where higher is a better match (consecutive characters and word-boundary matches score higher).
+fn fuzzy_score(needle: &str, haystack: &str) -> Option<i64> {
+    let needle = needle.to_lowercase();
+    let pat: Vec<char> = needle.chars().filter(|c| !c.is_whitespace()).collect();
+    if pat.is_empty() {
+        return Some(0);
+    }
+
+    let hay: Vec<char> = haystack.to_lowercase().chars().collect();
+
+    let mut score: i64 = 0;
+    let mut hay_idx = 0;
+    let mut prev_match: Option<usize> = None;
+    for &pc in &pat {
+        let mut found = None;
+        while hay_idx < hay.len() {
+            let c = hay[hay_idx];
+            hay_idx += 1;
+            if c == pc {
+                found = Some(hay_idx - 1);
+                break;
+            }
+        }
+        let idx = found?;
+        score += 10;
+
+        if let Some(prev) = prev_match {
+            if idx == prev + 1 {
+                // Consecutive characters are a strong signal.
+                score += 15;
+            } else {
+                score -= ((idx - prev - 1) as i64).min(10);
+            }
+        }
+
+        // Bonus for matching at the start or on a word boundary.
+        if idx == 0 {
+            score += 12;
+        } else if matches!(hay[idx - 1], ' ' | '-' | '_' | '.' | '/' | ':') {
+            score += 8;
+        }
+
+        prev_match = Some(idx);
+    }
+
+    Some(score)
+}
+
 impl<W: LayoutElement> Layout<W> {
     pub fn new(clock: Clock, config: &Config) -> Self {
         Self::with_options_and_workspaces(clock, config, Options::from_config(config))
@@ -703,6 +784,8 @@ impl<W: LayoutElement> Layout<W> {
             update_render_elements_time: Duration::ZERO,
             overview_open: false,
             overview_progress: None,
+            overview_search: None,
+            overview_search_prev_focus: None,
             options: Rc::new(options),
         }
     }
@@ -728,6 +811,8 @@ impl<W: LayoutElement> Layout<W> {
             update_render_elements_time: Duration::ZERO,
             overview_open: false,
             overview_progress: None,
+            overview_search: None,
+            overview_search_prev_focus: None,
             options: opts,
         }
     }
@@ -4634,6 +4719,144 @@ impl<W: LayoutElement> Layout<W> {
             mon.activate_workspace_with_anim_config(ws_idx, Some(config));
         }
         self.toggle_overview();
+    }
+
+    // --- Overview search ---
+
+    pub fn is_overview_searching(&self) -> bool {
+        self.overview_search.is_some()
+    }
+
+    pub fn overview_search_query(&self) -> Option<&str> {
+        self.overview_search.as_deref()
+    }
+
+    /// Re-runs the active search filter without moving focus.
+    ///
+    /// Called when window titles/app-ids change while the search is open, so windows whose title
+    /// arrives a moment late still show up without the user having to re-type.
+    pub fn refresh_overview_search(&mut self) {
+        if self.overview_search.is_some() {
+            self.update_overview_filter(false);
+        }
+    }
+
+    /// Opens the overview (if needed) and starts the search filter.
+    pub fn start_overview_search(&mut self) {
+        if self.overview_search.is_some() {
+            return;
+        }
+        self.overview_search_prev_focus = self.focus().map(|w| w.id().clone());
+        self.overview_search = Some(String::new());
+        if !self.overview_open {
+            self.toggle_overview();
+        }
+        self.update_overview_filter(true);
+    }
+
+    /// Sets the overview search query directly (used by IPC). Opens the search if needed.
+    pub fn set_overview_search_query(&mut self, query: String) {
+        if self.overview_search.is_none() {
+            self.start_overview_search();
+        }
+        if let Some(q) = &mut self.overview_search {
+            *q = query;
+        }
+        self.update_overview_filter(true);
+    }
+
+    pub fn overview_search_push(&mut self, c: char) {
+        let Some(query) = &mut self.overview_search else {
+            return;
+        };
+        query.push(c);
+        self.update_overview_filter(true);
+    }
+
+    pub fn overview_search_backspace(&mut self) {
+        let Some(query) = &mut self.overview_search else {
+            return;
+        };
+        query.pop();
+        self.update_overview_filter(true);
+    }
+
+    /// Ends the overview search, clearing the filter.
+    ///
+    /// On `confirm`, keeps the focus on the current best match. Otherwise restores the focus that
+    /// was active when the search started. Either way the overview is closed.
+    pub fn end_overview_search(&mut self, confirm: bool) {
+        if self.overview_search.take().is_none() {
+            return;
+        }
+
+        // Clear the filter flags on every tile.
+        for ws in self.workspaces_mut() {
+            for tile in ws.tiles_mut() {
+                tile.set_overview_hidden(false);
+            }
+        }
+
+        // Restore the normal overview zoom.
+        for mon in self.monitors_mut() {
+            mon.update_overview_search_zoom(false);
+        }
+
+        let prev_focus = self.overview_search_prev_focus.take();
+        if !confirm {
+            if let Some(id) = prev_focus {
+                if self.has_window(&id) {
+                    self.activate_window_without_raising(&id);
+                }
+            }
+        }
+
+        if self.overview_open {
+            self.toggle_overview();
+        }
+    }
+
+    /// Recomputes which tiles match the current query.
+    ///
+    /// When `refocus` is set, also moves focus to the best match (done on keystrokes, but not on
+    /// passive refreshes triggered by background title/app-id changes, so it doesn't fight the
+    /// user's arrow-key navigation).
+    fn update_overview_filter(&mut self, refocus: bool) {
+        let query = self.overview_search.clone().unwrap_or_default();
+        let query = query.trim();
+
+        // Update per-tile hidden flags.
+        for ws in self.workspaces_mut() {
+            for tile in ws.tiles_mut() {
+                let hidden = if query.is_empty() {
+                    false
+                } else {
+                    fuzzy_score(query, &window_haystack(tile.window())).is_none()
+                };
+                tile.set_overview_hidden(hidden);
+            }
+        }
+
+        // Focus the best-scoring match so the overview highlights and scrolls to it.
+        if refocus && !query.is_empty() {
+            let mut best: Option<(i64, W::Id)> = None;
+            for (_, win) in self.windows() {
+                if let Some(score) = fuzzy_score(query, &window_haystack(win)) {
+                    let better = best.as_ref().map_or(true, |(b, _)| score > *b);
+                    if better {
+                        best = Some((score, win.id().clone()));
+                    }
+                }
+            }
+            if let Some((_, id)) = best {
+                self.activate_window_without_raising(&id);
+            }
+        }
+
+        // Zoom the overview toward the matches (grows as fewer windows match).
+        for mon in self.monitors_mut() {
+            mon.update_overview_search_zoom(true);
+        }
     }
 
     pub fn start_open_animation_for_window(&mut self, window: &W::Id) {

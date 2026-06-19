@@ -365,6 +365,9 @@ pub enum Action {
     ToggleOverview,
     OpenOverview,
     CloseOverview,
+    SearchOverview,
+    #[knuffel(skip)]
+    SearchOverviewSetQuery(String),
     #[knuffel(skip)]
     ToggleWindowUrgent(u64),
     #[knuffel(skip)]
@@ -700,6 +703,10 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::ToggleOverview {} => Self::ToggleOverview,
             niri_ipc::Action::OpenOverview {} => Self::OpenOverview,
             niri_ipc::Action::CloseOverview {} => Self::CloseOverview,
+            niri_ipc::Action::SearchOverview {} => Self::SearchOverview,
+            niri_ipc::Action::SearchOverviewSetQuery { query } => {
+                Self::SearchOverviewSetQuery(query)
+            }
             niri_ipc::Action::ToggleWindowUrgent { id } => Self::ToggleWindowUrgent(id),
             niri_ipc::Action::SetWindowUrgent { id } => Self::SetWindowUrgent(id),
             niri_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),

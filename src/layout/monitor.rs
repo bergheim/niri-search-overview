@@ -80,6 +80,11 @@ pub struct Monitor<W: LayoutElement> {
     pub(super) overview_open: bool,
     /// Progress of the overview zoom animation, 1 is fully in overview.
     overview_progress: Option<OverviewProgress>,
+    /// Target overview zoom while the search filter is narrowing results.
+    ///
+    /// `Some(z)` overrides the normal overview zoom so the matching windows grow as fewer of them
+    /// match. `None` means no active filtering (normal overview zoom).
+    overview_search_zoom: Option<f64>,
     /// Clock for driving animations.
     pub(super) clock: Clock,
     /// Configurable properties of the layout as received from the parent layout.
@@ -341,6 +346,7 @@ impl<W: LayoutElement> Monitor<W> {
             insert_hint_render_loc: None,
             overview_open: false,
             overview_progress: None,
+            overview_search_zoom: None,
             workspace_switch: None,
             clock,
             base_options,
@@ -1372,7 +1378,52 @@ impl<W: LayoutElement> Monitor<W> {
 
     pub fn overview_zoom(&self) -> f64 {
         let progress = self.overview_progress.as_ref().map(|p| p.value());
+
+        // While the search filter is active, zoom in toward the matching windows so they grow as
+        // fewer of them match. Only applies once the overview is actually open.
+        if let Some(zoom) = self.overview_search_zoom {
+            if progress.is_some() {
+                return zoom;
+            }
+        }
+
         compute_overview_zoom(&self.options, progress)
+    }
+
+    /// Recomputes the search-filter zoom target from the current matching windows.
+    ///
+    /// `active` is whether the overview search is running. When inactive, or when nothing is
+    /// filtered out, the normal overview zoom is restored.
+    pub(super) fn update_overview_search_zoom(&mut self, active: bool) {
+        if !active {
+            self.overview_search_zoom = None;
+            return;
+        }
+
+        let mut visible = 0u32;
+        let mut hidden = 0u32;
+        for ws in &self.workspaces {
+            for (tile, _, _) in ws.tiles_with_render_positions() {
+                if tile.overview_hidden() {
+                    hidden += 1;
+                } else {
+                    visible += 1;
+                }
+            }
+        }
+
+        // Don't zoom when nothing is filtered out (empty query) or nothing matches.
+        if hidden == 0 || visible == 0 {
+            self.overview_search_zoom = None;
+            return;
+        }
+
+        // Fewer matches -> larger zoom (closer to a normal-size window). `base` is the fully-open
+        // overview zoom; `CAP` keeps a little padding so it never fills edge-to-edge.
+        const CAP: f64 = 0.92;
+        let base = compute_overview_zoom(&self.options, Some(1.));
+        let target = base + (CAP - base) * (1. / visible as f64);
+        self.overview_search_zoom = Some(target.clamp(base, CAP));
     }
 
     pub(super) fn set_overview_progress(&mut self, progress: Option<&super::OverviewProgress>) {

@@ -3929,3 +3929,40 @@ proptest! {
         check_ops_with_options(options, ops);
     }
 }
+
+#[test]
+fn fuzzy_score_matches_subsequence_case_insensitively() {
+    // Exact substring and case-insensitive both match.
+    assert!(fuzzy_score("fire", "firefox Mozilla Firefox").is_some());
+    assert!(fuzzy_score("FIRE", "firefox").is_some());
+    // Non-contiguous subsequence matches (fuzzy).
+    assert!(fuzzy_score("ffx", "firefox").is_some());
+    // Empty needle always matches.
+    assert!(fuzzy_score("", "anything").is_some());
+    // Whitespace-only needle is treated as empty.
+    assert!(fuzzy_score("   ", "anything").is_some());
+    // A character not present (in order) does not match.
+    assert!(fuzzy_score("xyz", "firefox").is_none());
+    assert!(fuzzy_score("zoom", "firefox").is_none());
+}
+
+#[test]
+fn fuzzy_score_prefers_better_matches() {
+    // Prefix/contiguous match should outscore a scattered subsequence match.
+    let contiguous = fuzzy_score("fire", "firefox").unwrap();
+    let scattered = fuzzy_score("fox", "firefox").unwrap();
+    assert!(contiguous > scattered);
+
+    // Word-boundary match outscores a mid-word match of the same letters.
+    let boundary = fuzzy_score("term", "foot term").unwrap();
+    let midword = fuzzy_score("erm", "determined").unwrap();
+    assert!(boundary > midword);
+}
+
+#[test]
+fn window_haystack_combines_app_id_and_title() {
+    let params = TestWindowParams::new(1);
+    let win = TestWindow::new(params);
+    // TestWindow has no app_id/title (defaults to None) -> haystack is just a space.
+    assert_eq!(window_haystack(&win), " ");
+}

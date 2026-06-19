@@ -914,6 +914,13 @@ pub enum Action {
     OpenOverview {},
     /// Close the Overview.
     CloseOverview {},
+    /// Open the Overview with the live search filter active.
+    SearchOverview {},
+    /// Set the Overview search filter query, opening the search if needed.
+    SearchOverviewSetQuery {
+        /// The query string to filter windows by.
+        query: String,
+    },
     /// Toggle urgent status of a window.
     ToggleWindowUrgent {
         /// Id of the window to toggle urgent.

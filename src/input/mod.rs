@@ -19,7 +19,7 @@ use smithay::backend::input::{
 };
 use smithay::backend::libinput::LibinputInputBackend;
 use smithay::input::dnd::DnDGrab;
-use smithay::input::keyboard::{keysyms, FilterResult, Keysym, Layout, ModifiersState};
+use smithay::input::keyboard::{keysyms, xkb, FilterResult, Keysym, Layout, ModifiersState};
 use smithay::input::pointer::{
     AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, GestureHoldBeginEvent,
     GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
@@ -532,6 +532,52 @@ impl State {
 
                 if let Some(Keysym::space) = raw {
                     this.niri.screenshot_ui.set_space_down(pressed);
+                }
+
+                // Overview search: capture typing to build the filter query.
+                if this.niri.layout.is_overview_searching() && pressed {
+                    match raw {
+                        Some(Keysym::Escape) => {
+                            this.niri.layout.end_overview_search(false);
+                            this.niri.queue_redraw_all();
+                            this.niri.suppressed_keys.insert(key_code);
+                            return FilterResult::Intercept(None);
+                        }
+                        Some(Keysym::Return | Keysym::KP_Enter) => {
+                            this.niri.layout.end_overview_search(true);
+                            this.niri.queue_redraw_all();
+                            this.niri.suppressed_keys.insert(key_code);
+                            return FilterResult::Intercept(None);
+                        }
+                        Some(Keysym::BackSpace) => {
+                            this.niri.layout.overview_search_backspace();
+                            this.niri.queue_redraw_all();
+                            this.niri.suppressed_keys.insert(key_code);
+                            return FilterResult::Intercept(None);
+                        }
+                        // Arrow keys fall through to the hardcoded overview binds so the user can
+                        // still navigate the highlighted match.
+                        Some(Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down) => {}
+                        _ => {
+                            // Only plain typing (optionally Shift) feeds the query; leave Ctrl/Alt/
+                            // Super shortcuts to the normal bind handling.
+                            if !mods.ctrl && !mods.alt && !mods.logo {
+                                let text = xkb::keysym_to_utf8(modified);
+                                let mut pushed = false;
+                                for c in text.chars() {
+                                    if !c.is_control() {
+                                        this.niri.layout.overview_search_push(c);
+                                        pushed = true;
+                                    }
+                                }
+                                if pushed {
+                                    this.niri.queue_redraw_all();
+                                    this.niri.suppressed_keys.insert(key_code);
+                                    return FilterResult::Intercept(None);
+                                }
+                            }
+                        }
+                    }
                 }
 
                 let res = {
@@ -2284,6 +2330,14 @@ impl State {
                 if self.niri.layout.close_overview() {
                     self.niri.queue_redraw_all();
                 }
+            }
+            Action::SearchOverview => {
+                self.niri.layout.start_overview_search();
+                self.niri.queue_redraw_all();
+            }
+            Action::SearchOverviewSetQuery(query) => {
+                self.niri.layout.set_overview_search_query(query);
+                self.niri.queue_redraw_all();
             }
             Action::ToggleWindowUrgent(id) => {
                 let window = self

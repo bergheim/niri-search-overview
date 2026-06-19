@@ -170,6 +170,7 @@ use crate::ui::config_error_notification::ConfigErrorNotification;
 use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
 use crate::ui::hotkey_overlay::HotkeyOverlay;
 use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
+use crate::ui::overview_search::OverviewSearchUi;
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
 use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
@@ -390,6 +391,7 @@ pub struct Niri {
     pub config_error_notification: ConfigErrorNotification,
     pub hotkey_overlay: HotkeyOverlay,
     pub exit_confirm_dialog: ExitConfirmDialog,
+    pub overview_search_ui: OverviewSearchUi,
 
     pub window_mru_ui: WindowMruUi,
     pub pending_mru_commit: Option<PendingMruCommit>,
@@ -2429,6 +2431,7 @@ impl Niri {
         }
 
         let exit_confirm_dialog = ExitConfirmDialog::new(animation_clock.clone(), config.clone());
+        let overview_search_ui = OverviewSearchUi::new();
 
         #[cfg(feature = "dbus")]
         let a11y = A11y::new(event_loop.clone());
@@ -2612,6 +2615,7 @@ impl Niri {
             config_error_notification,
             hotkey_overlay,
             exit_confirm_dialog,
+            overview_search_ui,
 
             window_mru_ui,
             pending_mru_commit: None,
@@ -4051,6 +4055,7 @@ impl Niri {
         });
         drop(config);
 
+        let any_changed = !windows.is_empty();
         for win in windows {
             self.layout.update_window(&win, None);
             win.toplevel()
@@ -4059,6 +4064,13 @@ impl Niri {
         }
         for output in outputs {
             self.queue_redraw(&output);
+        }
+
+        // If a window's app-id/title changed while the overview search is open, re-run the filter
+        // so a late-arriving title shows up without re-typing.
+        if any_changed && self.layout.is_overview_searching() {
+            self.layout.refresh_overview_search();
+            self.queue_redraw_all();
         }
     }
 
@@ -4298,6 +4310,13 @@ impl Niri {
         // Then, the Alt-Tab switcher.
         self.window_mru_ui
             .render_output(self, output, ctx.r(), &mut |elem| push(elem.into()));
+
+        // The overview search bar, drawn on top of the overview.
+        if let Some(query) = self.layout.overview_search_query() {
+            if let Some(element) = self.overview_search_ui.render(ctx.renderer, output, query) {
+                push(element.into());
+            }
+        }
 
         // Don't draw the focus ring on the workspaces while interactively moving above those
         // workspaces, since the interactively-moved window already has a focus ring.

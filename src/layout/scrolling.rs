@@ -2935,6 +2935,11 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             }
 
             for (tile, tile_off, visible) in col.tiles_in_render_order() {
+                // Skip tiles filtered out by the overview search.
+                if tile.overview_hidden() {
+                    continue;
+                }
+
                 let tile_pos =
                     view_off + col_off + col_render_off + tile_off + tile.render_offset();
                 // Round to physical pixels.

@@ -99,6 +99,12 @@ pub struct Tile<W: LayoutElement> {
     /// Offset during the initial interactive move rubberband.
     pub(super) interactive_move_offset: Point<f64, Logical>,
 
+    /// Whether this tile is currently filtered out by the overview search.
+    ///
+    /// Set only while the overview search is active; cleared when it ends. When `true`, the tile is
+    /// skipped while rendering the overview.
+    overview_hidden: bool,
+
     /// Snapshot of the last render for use in the close animation.
     unmap_snapshot: Option<TileRenderSnapshot>,
 
@@ -206,6 +212,7 @@ impl<W: LayoutElement> Tile<W> {
             move_y_animation: None,
             alpha_animation: None,
             interactive_move_offset: Point::from((0., 0.)),
+            overview_hidden: false,
             unmap_snapshot: None,
             rounded_corner_damage: Default::default(),
             view_size,
@@ -670,6 +677,14 @@ impl<W: LayoutElement> Tile<W> {
 
     pub fn window_mut(&mut self) -> &mut W {
         &mut self.window
+    }
+
+    pub fn overview_hidden(&self) -> bool {
+        self.overview_hidden
+    }
+
+    pub fn set_overview_hidden(&mut self, hidden: bool) {
+        self.overview_hidden = hidden;
     }
 
     pub fn sizing_mode(&self) -> SizingMode {
