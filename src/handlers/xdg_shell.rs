@@ -895,10 +895,12 @@ impl XdgShellHandler for State {
 
     fn app_id_changed(&mut self, toplevel: ToplevelSurface) {
         self.update_window_rules(&toplevel);
+        self.refresh_overview_search_on_window_change();
     }
 
     fn title_changed(&mut self, toplevel: ToplevelSurface) {
         self.update_window_rules(&toplevel);
+        self.refresh_overview_search_on_window_change();
     }
 
     fn parent_changed(&mut self, toplevel: ToplevelSurface) {
@@ -1361,6 +1363,15 @@ impl State {
                 }
                 PopupKind::InputMethod(_) => (),
             }
+        }
+    }
+
+    /// Re-runs the overview search filter (if open) after a window's app-id/title changed, so a
+    /// late-arriving title shows up immediately without the user re-typing.
+    fn refresh_overview_search_on_window_change(&mut self) {
+        if self.niri.layout.is_overview_searching() {
+            self.niri.layout.refresh_overview_search();
+            self.niri.queue_redraw_all();
         }
     }
 

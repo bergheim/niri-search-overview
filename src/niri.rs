@@ -4055,7 +4055,6 @@ impl Niri {
         });
         drop(config);
 
-        let any_changed = !windows.is_empty();
         for win in windows {
             self.layout.update_window(&win, None);
             win.toplevel()
@@ -4064,13 +4063,6 @@ impl Niri {
         }
         for output in outputs {
             self.queue_redraw(&output);
-        }
-
-        // If a window's app-id/title changed while the overview search is open, re-run the filter
-        // so a late-arriving title shows up without re-typing.
-        if any_changed && self.layout.is_overview_searching() {
-            self.layout.refresh_overview_search();
-            self.queue_redraw_all();
         }
     }
 
