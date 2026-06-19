@@ -85,6 +85,8 @@ pub struct Monitor<W: LayoutElement> {
     /// `Some(z)` overrides the normal overview zoom so the matching windows grow as fewer of them
     /// match. `None` means no active filtering (normal overview zoom).
     overview_search_zoom: Option<f64>,
+    /// Animation that smoothly moves the displayed zoom toward `overview_search_zoom`.
+    overview_search_zoom_anim: Option<Animation>,
     /// Clock for driving animations.
     pub(super) clock: Clock,
     /// Configurable properties of the layout as received from the parent layout.
@@ -347,6 +349,7 @@ impl<W: LayoutElement> Monitor<W> {
             overview_open: false,
             overview_progress: None,
             overview_search_zoom: None,
+            overview_search_zoom_anim: None,
             workspace_switch: None,
             clock,
             base_options,
@@ -1075,6 +1078,12 @@ impl<W: LayoutElement> Monitor<W> {
             None => (),
         }
 
+        if let Some(anim) = &self.overview_search_zoom_anim {
+            if anim.is_done() {
+                self.overview_search_zoom_anim = None;
+            }
+        }
+
         for ws in &mut self.workspaces {
             ws.advance_animations();
         }
@@ -1084,6 +1093,7 @@ impl<W: LayoutElement> Monitor<W> {
         self.workspace_switch
             .as_ref()
             .is_some_and(|s| s.is_animation_ongoing())
+            || self.overview_search_zoom_anim.is_some()
             || self.workspaces.iter().any(|ws| ws.are_animations_ongoing())
     }
 
@@ -1379,10 +1389,14 @@ impl<W: LayoutElement> Monitor<W> {
     pub fn overview_zoom(&self) -> f64 {
         let progress = self.overview_progress.as_ref().map(|p| p.value());
 
-        // While the search filter is active, zoom in toward the matching windows so they grow as
-        // fewer of them match. Only applies once the overview is actually open.
-        if let Some(zoom) = self.overview_search_zoom {
-            if progress.is_some() {
+        // While the overview is (essentially) fully open, the search filter zooms in toward the
+        // matching windows so they grow as fewer of them match. This is animated, so prefer the
+        // animation's current value, then the settled target.
+        if progress.is_some_and(|p| p >= 0.999) {
+            if let Some(anim) = &self.overview_search_zoom_anim {
+                return anim.value();
+            }
+            if let Some(zoom) = self.overview_search_zoom {
                 return zoom;
             }
         }
@@ -1390,40 +1404,66 @@ impl<W: LayoutElement> Monitor<W> {
         compute_overview_zoom(&self.options, progress)
     }
 
-    /// Recomputes the search-filter zoom target from the current matching windows.
+    /// Recomputes the search-filter zoom target from the current matching windows and animates
+    /// toward it.
     ///
     /// `active` is whether the overview search is running. When inactive, or when nothing is
-    /// filtered out, the normal overview zoom is restored.
+    /// filtered out, it animates back to the normal overview zoom.
     pub(super) fn update_overview_search_zoom(&mut self, active: bool) {
-        if !active {
-            self.overview_search_zoom = None;
-            return;
-        }
+        let base = compute_overview_zoom(&self.options, Some(1.));
 
-        let mut visible = 0u32;
-        let mut hidden = 0u32;
-        for ws in &self.workspaces {
-            for (tile, _, _) in ws.tiles_with_render_positions() {
-                if tile.overview_hidden() {
-                    hidden += 1;
-                } else {
-                    visible += 1;
+        let target = if active {
+            let mut visible = 0u32;
+            let mut hidden = 0u32;
+            for ws in &self.workspaces {
+                for (tile, _, _) in ws.tiles_with_render_positions() {
+                    if tile.overview_hidden() {
+                        hidden += 1;
+                    } else {
+                        visible += 1;
+                    }
                 }
             }
-        }
 
-        // Don't zoom when nothing is filtered out (empty query) or nothing matches.
-        if hidden == 0 || visible == 0 {
-            self.overview_search_zoom = None;
+            // Don't zoom when nothing is filtered out (empty query) or nothing matches.
+            if hidden == 0 || visible == 0 {
+                None
+            } else {
+                // Fewer matches -> larger zoom (closer to a normal-size window). `CAP` keeps a
+                // little padding so it never fills edge-to-edge.
+                const CAP: f64 = 0.97;
+                let t = base + (CAP - base) * (1. / visible as f64);
+                Some(t.clamp(base, CAP))
+            }
+        } else {
+            None
+        };
+
+        if target == self.overview_search_zoom && self.overview_search_zoom_anim.is_none() {
             return;
         }
 
-        // Fewer matches -> larger zoom (closer to a normal-size window). `base` is the fully-open
-        // overview zoom; `CAP` keeps a little padding so it never fills edge-to-edge.
-        const CAP: f64 = 0.92;
-        let base = compute_overview_zoom(&self.options, Some(1.));
-        let target = base + (CAP - base) * (1. / visible as f64);
-        self.overview_search_zoom = Some(target.clamp(base, CAP));
+        // Animate from the currently displayed zoom to the new target (or back to base).
+        let from = self
+            .overview_search_zoom_anim
+            .as_ref()
+            .map(|a| a.value())
+            .or(self.overview_search_zoom)
+            .unwrap_or(base);
+        let to = target.unwrap_or(base);
+
+        self.overview_search_zoom = target;
+        if (from - to).abs() < 1e-6 {
+            self.overview_search_zoom_anim = None;
+        } else {
+            self.overview_search_zoom_anim = Some(Animation::new(
+                self.clock.clone(),
+                from,
+                to,
+                0.,
+                self.options.animations.overview_open_close.0,
+            ));
+        }
     }
 
     pub(super) fn set_overview_progress(&mut self, progress: Option<&super::OverviewProgress>) {
